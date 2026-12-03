@@ -1,0 +1,125 @@
+{
+  "name": "pl_carga_diaria_comercial",
+  "properties": {
+    "description": "Carga diaria del DW comercial (empresa ficticia): contratos desde el informacional Oracle por SHIR, curvas del lago, consumo diario y, el dia 1 de cada mes, facturacion y descuentos.",
+    "activities": [
+      {
+        "name": "Copy_Contratos_Informacional",
+        "type": "Copy",
+        "policy": { "timeout": "0.04:00:00", "retry": 2, "retryIntervalInSeconds": 300 },
+        "typeProperties": {
+          "source": {
+            "type": "OracleSource",
+            "oracleReaderQuery": "SELECT * FROM COMERCIAL.CONTRATOS WHERE FECHA_MODIF >= TRUNC(SYSDATE) - 1",
+            "partitionOption": "DynamicRange"
+          },
+          "sink": { "type": "ParquetSink", "storeSettings": { "type": "AzureBlobFSWriteSettings" } },
+          "enableStaging": false,
+          "parallelCopies": 8
+        },
+        "inputs":  [ { "referenceName": "ds_oracle_informacional_contratos", "type": "DatasetReference" } ],
+        "outputs": [ { "referenceName": "ds_lago_raw_contratos", "type": "DatasetReference" } ]
+      },
+      {
+        "name": "nb_ingesta_curvas",
+        "type": "SynapseNotebook",
+        "dependsOn": [ { "activity": "Copy_Contratos_Informacional", "dependencyConditions": [ "Succeeded" ] } ],
+        "policy": { "timeout": "0.02:00:00", "retry": 1 },
+        "typeProperties": {
+          "notebook": { "referenceName": "nb_ingesta_curvas", "type": "NotebookReference" },
+          "parameters": {
+            "fecha_proceso": { "value": { "value": "@formatDateTime(adddays(utcnow(), -1), 'yyyy-MM-dd')", "type": "Expression" }, "type": "string" }
+          },
+          "snapshot": true,
+          "sparkPool": { "referenceName": "sparkpoolcomercial", "type": "BigDataPoolReference" },
+          "executorSize": "Medium",
+          "conf": { "spark.dynamicAllocation.enabled": true, "spark.dynamicAllocation.minExecutors": 3, "spark.dynamicAllocation.maxExecutors": 10 }
+        }
+      },
+      {
+        "name": "sp_CargaConsumoDiario",
+        "type": "SqlPoolStoredProcedure",
+        "dependsOn": [ { "activity": "nb_ingesta_curvas", "dependencyConditions": [ "Succeeded" ] } ],
+        "sqlPool": { "referenceName": "sqldwcomercial", "type": "SqlPoolReference" },
+        "typeProperties": {
+          "storedProcedureName": "[dw].[usp_CargaConsumoDiario]",
+          "storedProcedureParameters": {
+            "Mes": { "value": { "value": "@formatDateTime(adddays(utcnow(), -1), 'yyyyMM')", "type": "Expression" }, "type": "String" }
+          }
+        }
+      },
+      {
+        "name": "nb_calidad_curvas",
+        "type": "SynapseNotebook",
+        "dependsOn": [ { "activity": "nb_ingesta_curvas", "dependencyConditions": [ "Succeeded" ] } ],
+        "typeProperties": {
+          "notebook": { "referenceName": "nb_calidad_curvas", "type": "NotebookReference" },
+          "parameters": {
+            "mes": { "value": { "value": "@formatDateTime(adddays(utcnow(), -1), 'yyyyMM')", "type": "Expression" }, "type": "string" }
+          },
+          "sparkPool": { "referenceName": "sparkpoolcomercial", "type": "BigDataPoolReference" }
+        }
+      },
+      {
+        "name": "If_CierreDeMes",
+        "type": "IfCondition",
+        "dependsOn": [ { "activity": "sp_CargaConsumoDiario", "dependencyConditions": [ "Succeeded" ] } ],
+        "typeProperties": {
+          "expression": { "value": "@equals(dayOfMonth(utcnow()), 1)", "type": "Expression" },
+          "ifTrueActivities": [
+            {
+              "name": "sp_FacturacionMensual",
+              "type": "SqlPoolStoredProcedure",
+              "sqlPool": { "referenceName": "sqldwcomercial", "type": "SqlPoolReference" },
+              "typeProperties": {
+                "storedProcedureName": "[dw].[usp_FacturacionMensual]",
+                "storedProcedureParameters": {
+                  "Periodo": { "value": { "value": "@formatDateTime(adddays(utcnow(), -1), 'yyyyMM')", "type": "Expression" }, "type": "String" }
+                }
+              }
+            },
+            {
+              "name": "sp_RecalculaDescuentos",
+              "type": "SqlPoolStoredProcedure",
+              "dependsOn": [ { "activity": "sp_FacturacionMensual", "dependencyConditions": [ "Succeeded" ] } ],
+              "policy": { "timeout": "0.05:00:00" },
+              "sqlPool": { "referenceName": "sqldwcomercial", "type": "SqlPoolReference" },
+              "typeProperties": {
+                "storedProcedureName": "[dw].[usp_RecalculaDescuentos]",
+                "storedProcedureParameters": {
+                  "Periodo": { "value": { "value": "@formatDateTime(adddays(utcnow(), -1), 'yyyyMM')", "type": "Expression" }, "type": "String" }
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "name": "Web_AvisoError",
+        "type": "WebActivity",
+        "dependsOn": [
+          { "activity": "sp_CargaConsumoDiario", "dependencyConditions": [ "Failed" ] },
+          { "activity": "If_CierreDeMes", "dependencyConditions": [ "Failed" ] }
+        ],
+        "typeProperties": {
+          "url": "https://prod-00.westeurope.logic.azure.com/workflows/avisos-datos/triggers/manual/paths/invoke",
+          "method": "POST",
+          "body": { "value": "@concat('{\"pipeline\":\"', pipeline().Pipeline, '\",\"run\":\"', pipeline().RunId, '\"}')", "type": "Expression" }
+        }
+      }
+    ],
+    "annotations": [ "comercial", "diario" ]
+  },
+  "linkedServices": {
+    "ls_oracle_informacional": { "type": "Oracle", "connectVia": { "referenceName": "shir-onprem-01", "type": "IntegrationRuntimeReference" } },
+    "ls_keyvault_comercial": { "type": "AzureKeyVault" },
+    "ls_lago_comercial": { "type": "AzureBlobFS" }
+  },
+  "triggers": [
+    {
+      "name": "tr_diario_0530",
+      "type": "ScheduleTrigger",
+      "recurrence": { "frequency": "Day", "interval": 1, "startTime": "2025-01-01T05:30:00", "timeZone": "Romance Standard Time" }
+    }
+  ]
+}

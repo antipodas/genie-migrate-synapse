@@ -1,0 +1,53 @@
+{
+  "name": "Carga diaria comercial (migrado desde Synapse: pl_carga_diaria_comercial)",
+  "description": "Rediseno como Lakeflow Job del pipeline de Synapse pl_carga_diaria_comercial: SqlPoolStoredProcedure -> tareas SQL, SynapseNotebook -> tarea de notebook (serverless), IfCondition -> tarea de condicion, ScheduleTrigger -> schedule (pausado), WebActivity de aviso -> notificaciones del job. Empresa ficticia.",
+  "parameters": [
+    { "name": "mes", "default": "202609" },
+    { "name": "cierre_de_mes", "default": "true" }
+  ],
+  "schedule": { "quartz_cron_expression": "0 30 5 * * ?", "timezone_id": "Europe/Madrid", "pause_status": "PAUSED" },
+  "max_concurrent_runs": 1,
+  "tags": { "demo": "migracion-synapse", "origen": "synapse-pipeline" },
+  "tasks": [
+    {
+      "task_key": "control_llegada_datos",
+      "description": "Antes: Copy_Contratos_Informacional (Copy por el SHIR). Ingesta: Lakeflow Connect / Auto Loader.",
+      "sql_task": { "file": { "path": "__W__/convertido_referencia/jobs/00_control_llegada.sql", "source": "WORKSPACE" },
+                    "warehouse_id": "__WH__", "parameters": { "mes": "{{job.parameters.mes}}" } }
+    },
+    {
+      "task_key": "consumo_diario",
+      "depends_on": [ { "task_key": "control_llegada_datos" } ],
+      "description": "Antes: sp_CargaConsumoDiario (SqlPoolStoredProcedure)",
+      "sql_task": { "file": { "path": "__W__/convertido_referencia/jobs/01_consumo_diario.sql", "source": "WORKSPACE" },
+                    "warehouse_id": "__WH__", "parameters": { "mes": "{{job.parameters.mes}}" } }
+    },
+    {
+      "task_key": "calidad_curvas",
+      "depends_on": [ { "task_key": "control_llegada_datos" } ],
+      "description": "Antes: nb_calidad_curvas (SynapseNotebook en el Spark pool sparkpoolcomercial)",
+      "notebook_task": { "notebook_path": "__W__/convertido_referencia/spark/nb_calidad_curvas",
+                         "base_parameters": { "mes": "{{job.parameters.mes}}" }, "source": "WORKSPACE" }
+    },
+    {
+      "task_key": "es_cierre_de_mes",
+      "depends_on": [ { "task_key": "consumo_diario" } ],
+      "description": "Antes: If_CierreDeMes (IfCondition)",
+      "condition_task": { "op": "EQUAL_TO", "left": "{{job.parameters.cierre_de_mes}}", "right": "true" }
+    },
+    {
+      "task_key": "facturacion_mensual",
+      "depends_on": [ { "task_key": "es_cierre_de_mes", "outcome": "true" } ],
+      "description": "Antes: sp_FacturacionMensual",
+      "sql_task": { "file": { "path": "__W__/convertido_referencia/jobs/02_facturacion_mensual.sql", "source": "WORKSPACE" },
+                    "warehouse_id": "__WH__", "parameters": { "mes": "{{job.parameters.mes}}" } }
+    },
+    {
+      "task_key": "descuentos_fidelizacion",
+      "depends_on": [ { "task_key": "facturacion_mensual" } ],
+      "description": "Antes: sp_RecalculaDescuentos (~3 h en Synapse con el WHILE); ahora en conjuntos",
+      "sql_task": { "file": { "path": "__W__/convertido_referencia/jobs/03_descuentos.sql", "source": "WORKSPACE" },
+                    "warehouse_id": "__WH__", "parameters": { "mes": "{{job.parameters.mes}}" } }
+    }
+  ]
+}
