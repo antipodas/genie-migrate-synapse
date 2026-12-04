@@ -270,6 +270,15 @@ ejecuta **una sentencia cada vez** (cursor dentro + Cmd+Shift+Enter), en el orde
 
 **Idea:** antes de convertir una línea hay que saber qué hay, cuánto pesa, qué se usa y en qué orden se migra.
 
+> **En un Synapse real** esto se mide con dos herramientas, que no se sustituyen entre sí:
+> - **[Lakebridge Profiler](https://databrickslabs.github.io/lakebridge/docs/assessment/profiler/synapse/)**
+>   (Databricks Labs, gratis): **qué corre, cuánto y quién lo usa**. Lee metadatos, consultas y sesiones de los
+>   dedicated y serverless pools y métricas de Azure Monitor, en solo lectura. Es la base del TCO y de las oleadas.
+>   Para un pool dedicado sin workspace de Synapse, usa el perfil *Legacy Synapse*.
+> - **Analyze** del Migration Project (Beta): **qué código hay, cuánto pesa y qué depende de qué** (paso 6.2).
+>
+> En esta demo, el uso es sintético y se mide con SQL para que veas qué se calcula.
+
 1. `-- PASO 1.1`: el `CREATE OR REPLACE TABLE … inventario_codigo` lee el código de Synapse desde un volumen y cuenta
    lo que encarece una migración (bucles, temporales, `UPDATE … FROM`, `mssparkutils`, `synapsesql`, actividades…).
    Luego el `SELECT` de debajo.
