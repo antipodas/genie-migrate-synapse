@@ -54,7 +54,7 @@ def main() -> None:
         first = " ".join(stmt.split())[:90]
         t0 = time.time()
         resp = w.statement_execution.execute_statement(
-            statement=stmt, warehouse_id=args.warehouse, wait_timeout="50s"
+            statement=stmt, warehouse_id=args.warehouse, wait_timeout="10s"  # corto: luego se consulta el estado (evita timeouts de red)
         )
         while resp.status.state in (StatementState.PENDING, StatementState.RUNNING):
             time.sleep(3)
